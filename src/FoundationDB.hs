@@ -43,6 +43,7 @@ where
 
 import Control.Concurrent (forkFinally)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Monad (forM_, void, when)
 import Control.Exception
 import Control.Monad.Except
 import Data.Maybe (fromMaybe)
