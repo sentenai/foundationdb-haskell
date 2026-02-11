@@ -128,6 +128,13 @@ flag fdb-version-720
   Manual:      True
   Default:     False
 
+flag fdb-version-740
+  description: Indicates that we are building against version 7.4.x of fdb_c.h
+               Only one of these flags may be specified. If none are specified,
+               7.3.x is assumed.
+  Manual:      True
+  Default:     False
+
 library
   -- Modules exported by the library.
   exposed-modules:   FoundationDB
@@ -224,6 +231,9 @@ library
   if flag(fdb-version-720)
     CC-Options: -std=c99 -DFDB_API_VERSION=720
     CPP-Options: -DFDB_API_VERSION=720
+  if flag(fdb-version-740)
+    CC-Options: -std=c99 -DFDB_API_VERSION=740
+    CPP-Options: -DFDB_API_VERSION=740
 
 executable generate-options
   if flag(with-generate-options)
@@ -290,6 +300,9 @@ test-suite tests
   if flag(fdb-version-720)
     CC-Options: -std=c99 -DFDB_API_VERSION=720
     CPP-Options: -DFDB_API_VERSION=720
+  if flag(fdb-version-740)
+    CC-Options: -std=c99 -DFDB_API_VERSION=740
+    CPP-Options: -DFDB_API_VERSION=740
 
 benchmark tuple-bench
   type:                exitcode-stdio-1.0

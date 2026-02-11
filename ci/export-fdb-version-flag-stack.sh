@@ -29,13 +29,16 @@ then
 elif [[ ${FDB_VER} = "7.1.15" ]]
 then
   export FDB_VER_FLAG='--flag foundationdb-haskell:fdb-version-710'
-elif [[ ${FDB_VER} = "7.2.7" ]]
+elif [[ ${FDB_VER} = "7.2.9" ]]
 then
   export FDB_VER_FLAG='--flag foundationdb-haskell:fdb-version-720'
-elif [[ ${FDB_VER} = "7.3.15" ]]
+elif [[ ${FDB_VER} = "7.3.26" ]]
 then
   # latest is the default, so no flag is specified
   export FDB_VER_FLAG=''
+elif [[ ${FDB_VER} = "7.4.6" ]]
+then
+  export FDB_VER_FLAG='--flag foundationdb-haskell:fdb-version-740'
 else
   echo "Error: unknown FDB_VER in ci/export-fdb-version-flag-stack.sh"
   exit 1

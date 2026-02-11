@@ -20,6 +20,7 @@ import FoundationDB
 import FoundationDB.Layer.Subspace as SS
 import FoundationDB.Layer.Tuple
 import FoundationDB.Options.MutationType (setVersionstampedKey)
+import qualified FoundationDB.Options.TransactionOption as TransactionOpt
 import FoundationDB.Versionstamp
 import GHC.Exts (IsList (..))
 import Test.Hspec
@@ -45,6 +46,7 @@ transactionSpecs testSS db = do
 
 #if FDB_API_VERSION >= 710
   testGetMappedRange testSS db
+  testTenantTransaction testSS db
 #endif
 
 setting :: Subspace -> Database -> SpecWith ()
@@ -404,5 +406,31 @@ testGetMappedRange testSS db = describe "getMappedRange" $
 
 
     fmap (length . mappedKeyValues) mappedKVs `shouldBe` Seq.fromList [2,2,2,2,2,2,2]
+
+testTenantTransaction :: Subspace -> Database -> SpecWith ()
+testTenantTransaction testSS db = describe "tenant transactions" $
+  it "provides key space isolation" $ do
+    let tenantName = "test_tenant_hs"
+    -- Create the tenant via special key space
+    runTransaction db $ do
+      setOption (TransactionOpt.specialKeySpaceEnableWrites)
+      set ("\xff\xff/management/tenant/map/" <> tenantName) ""
+    -- Use the tenant
+    withTenant db tenantName $ \tenant -> do
+      let k = SS.pack testSS [Bytes "tenant_key"]
+      -- Write a key in the tenant
+      runTransactionOnTenant tenant $ set k "tenant_value"
+      -- Read from the tenant -- should see the value
+      v <- runTransactionOnTenant tenant $ get k >>= await
+      v `shouldBe` Just "tenant_value"
+      -- Read the same key from a regular transaction -- should NOT see it
+      v2 <- runTransaction db $ get k >>= await
+      v2 `shouldBe` Nothing
+      -- Clean up tenant key
+      runTransactionOnTenant tenant $ clear k
+    -- Clean up the tenant
+    runTransaction db $ do
+      setOption (TransactionOpt.specialKeySpaceEnableWrites)
+      clear ("\xff\xff/management/tenant/map/" <> tenantName)
 
 #endif
