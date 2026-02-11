@@ -35,6 +35,13 @@ module FoundationDB
     -- * Errors
     module FoundationDB.Error,
 
+#if FDB_API_VERSION >= 710
+    -- * Tenants
+    Tenant,
+    withTenant,
+    openTenant,
+#endif
+
     -- * Helpers for ghci
     startFoundationDB,
     stopFoundationDB,
@@ -43,6 +50,8 @@ where
 
 import Control.Concurrent (forkFinally)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Monad (forM_, void, when)
+import qualified Data.ByteString as B
 import Control.Exception
 import Control.Monad.Except
 import Data.Maybe (fromMaybe)
@@ -149,3 +158,21 @@ startFoundationDB opts@FoundationDBOptions {..} = do
 -- | Stops FoundationDB. For use with 'startFoundationDB'.
 stopFoundationDB :: IO ()
 stopFoundationDB = FDB.stopNetwork >> takeMVar startFoundationDBGlobalLock
+
+#if FDB_API_VERSION >= 710
+-- | Open a tenant and perform an action with it. The tenant is automatically
+-- closed when the action completes (or throws an exception).
+withTenant :: Database -> B.ByteString -> (Tenant -> IO a) -> IO a
+withTenant db name =
+  bracket
+    (openTenant db name)
+    (FDB.tenantDestroy . tenantPtr)
+
+-- | Open a tenant on the given database. The caller is responsible for
+-- eventually calling @tenantDestroy@ on the result. For most use cases,
+-- prefer 'withTenant'. This function is provided for GHCi and advanced use.
+openTenant :: Database -> B.ByteString -> IO Tenant
+openTenant db name = do
+  t <- fdbThrowing $ FDB.databaseOpenTenant (databasePtr db) name
+  return Tenant {tenantPtr = t, tenantDatabase = db}
+#endif

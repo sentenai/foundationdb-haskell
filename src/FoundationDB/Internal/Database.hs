@@ -1,8 +1,13 @@
+{-# LANGUAGE CPP #-}
+
 module FoundationDB.Internal.Database
   ( FoundationDBOptions (..),
     defaultOptions,
     Database (..),
     apiVersionInUse,
+#if FDB_API_VERSION >= 710
+    Tenant (..),
+#endif
   )
 where
 
@@ -42,3 +47,12 @@ data Database = Database
 -- the FDB client was initialized.
 apiVersionInUse :: Database -> Int
 apiVersionInUse = apiVersion . databaseFoundationDBOptions
+
+#if FDB_API_VERSION >= 710
+-- | A handle to an open FoundationDB tenant. Tenants provide key space
+-- isolation within a database.
+data Tenant = Tenant
+  { tenantPtr :: FDB.Tenant,
+    tenantDatabase :: Database
+  }
+#endif
