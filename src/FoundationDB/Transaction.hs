@@ -52,6 +52,11 @@ module FoundationDB.Transaction
 #if FDB_API_VERSION >= 620
     getApproximateSize,
 #endif
+    getTagThrottledDuration,
+    getTotalCost,
+    getEstimatedRangeSizeBytes,
+    getRangeSplitPoints,
+    getBlobGranuleRanges,
     get,
     set,
     clear,
@@ -118,6 +123,13 @@ module FoundationDB.Transaction
     commitFuture,
     onError,
     getCommittedVersion,
+#if FDB_API_VERSION >= 710
+    -- * Tenant transactions
+    runTransactionOnTenant,
+    runTransactionOnTenant',
+    runTransactionWithConfigOnTenant,
+    runTransactionWithConfigOnTenant',
+#endif
   )
 where
 
@@ -140,6 +152,7 @@ import Data.Foldable (toList)
 import Data.Maybe (fromJust, fromMaybe)
 import Data.Sequence (Seq (Empty, (:|>)))
 import qualified Data.Sequence as Seq
+import Data.Int (Int64)
 import Data.Word (Word64)
 import Foreign.ForeignPtr
   ( ForeignPtr,
@@ -807,6 +820,39 @@ getApproximateSize = withTransactionPtr $ \t ->
               (fmap fromIntegral . fdbExcept . FDB.futureGetInt64)
 #endif
 
+-- | Returns the duration, in seconds, that the transaction has been throttled
+-- due to tag throttling.
+getTagThrottledDuration :: Transaction (Future Double)
+getTagThrottledDuration = withTransactionPtr $ \t ->
+  allocFuture (FDB.transactionGetTagThrottledDuration t)
+              (fdbExcept . FDB.futureGetDouble)
+
+-- | Returns the cost of the transaction so far, in terms of the rate limiting
+-- currency.
+getTotalCost :: Transaction (Future Double)
+getTotalCost = withTransactionPtr $ \t ->
+  allocFuture (FDB.transactionGetTotalCost t)
+              (fdbExcept . FDB.futureGetDouble)
+
+-- | Returns the estimated byte size of the given key range.
+getEstimatedRangeSizeBytes :: ByteString -> ByteString -> Transaction (Future Word64)
+getEstimatedRangeSizeBytes begin end = withTransactionPtr $ \t ->
+  allocFuture (FDB.transactionGetEstimatedRangeSizeBytes t begin end)
+              (fmap fromIntegral . fdbExcept . FDB.futureGetInt64)
+
+-- | Returns a list of keys that can split the given range into (roughly)
+-- equally sized chunks based on @chunkSize@.
+getRangeSplitPoints :: ByteString -> ByteString -> Int64 -> Transaction (Future [ByteString])
+getRangeSplitPoints begin end chunkSize = withTransactionPtr $ \t ->
+  allocFuture (FDB.transactionGetRangeSplitPoints t begin end chunkSize)
+              (\f -> liftIO (FDB.futureGetKeyArray f) >>= liftFDBError)
+
+-- | Returns the blob granule ranges that intersect the given key range.
+getBlobGranuleRanges :: ByteString -> ByteString -> Int -> Transaction (Future [(ByteString, ByteString)])
+getBlobGranuleRanges begin end rangeLimit = withTransactionPtr $ \t ->
+  allocFuture (FDB.transactionGetBlobGranuleRanges t begin end rangeLimit)
+              (\f -> liftIO (FDB.futureGetKeyRangeArray f) >>= liftFDBError)
+
 -- | Creates a future that will be fulfilled when the value
 -- associated with the given key is changed, relative to the value
 -- it had as of the current transaction's read version, or the last
@@ -892,3 +938,56 @@ prefixRangeEnd prefix
 getCommittedVersion :: Transaction Int
 getCommittedVersion = withTransactionPtr $ \t ->
   fdbExcept (FDB.transactionGetCommittedVersion t)
+
+#if FDB_API_VERSION >= 710
+
+createTransactionEnvOnTenant ::
+  DB.Tenant ->
+  TransactionConfig ->
+  ExceptT Error IO TransactionEnv
+createTransactionEnvOnTenant tenant config =
+  ExceptT $
+    fdbEither (FDB.tenantCreateTransaction (DB.tenantPtr tenant)) >>= \case
+      Left e -> return $ Left e
+      Right (FDB.Transaction p) -> do
+        fp <- newForeignPtr FDB.transactionDestroyPtr p
+        return $ Right $ TransactionEnv fp config
+
+-- | Attempts to commit a transaction against the given tenant. If an
+-- unretryable error occurs, throws an 'Error'. Attempts to retry the
+-- transaction for retryable errors.
+runTransactionOnTenant :: DB.Tenant -> Transaction a -> IO a
+runTransactionOnTenant = runTransactionWithConfigOnTenant defaultConfig
+
+-- | Like 'runTransactionOnTenant', but returns a sum instead of throwing an
+-- exception on errors.
+runTransactionOnTenant' :: DB.Tenant -> Transaction a -> IO (Either Error a)
+runTransactionOnTenant' = runTransactionWithConfigOnTenant' defaultConfig
+
+-- | Like 'runTransactionOnTenant', but with a custom 'TransactionConfig'.
+runTransactionWithConfigOnTenant ::
+  TransactionConfig -> DB.Tenant -> Transaction a -> IO a
+runTransactionWithConfigOnTenant conf tenant t = do
+  res <- runTransactionWithConfigOnTenant' conf tenant t
+  case res of
+    Left err -> throwIO err
+    Right x -> return x
+
+-- | Like 'runTransactionWithConfigOnTenant', but returns a sum instead of
+-- throwing an exception on errors.
+runTransactionWithConfigOnTenant' ::
+  TransactionConfig -> DB.Tenant -> Transaction a -> IO (Either Error a)
+runTransactionWithConfigOnTenant' conf tenant t = runExceptT $ do
+  trans <- createTransactionEnvOnTenant tenant conf
+  let db = DB.tenantDatabase tenant
+  flip runReaderT trans $
+    unTransaction $
+      withRetry db $ do
+        when (getConflictingKeys conf) setConflictingKeysOption
+        setOption (TransactionOpt.timeout (timeout conf))
+        res <- t
+        commit <- commitFuture
+        await commit
+        return res
+
+#endif

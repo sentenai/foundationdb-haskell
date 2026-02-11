@@ -29,9 +29,16 @@ module FoundationDB.Internal.Bindings (
   , futureGetInt64
   , futureGetKey
   , futureGetValue
+  , futureGetBool
+  , futureGetUint64
+  , futureGetDouble
   , futureGetStringArray
+  , FDBKey (..)
+  , futureGetKeyArray
   , FDBKeyValue (..)
   , futureGetKeyValueArray
+  , FDBKeyRange (..)
+  , futureGetKeyRangeArray
   -- * Database
   , DatabasePtr
 #if FDB_API_VERSION >= 610
@@ -65,6 +72,11 @@ module FoundationDB.Internal.Bindings (
 #if FDB_API_VERSION >= 620
   , transactionGetApproximateSize
 #endif
+  , transactionGetTagThrottledDuration
+  , transactionGetTotalCost
+  , transactionGetEstimatedRangeSizeBytes
+  , transactionGetRangeSplitPoints
+  , transactionGetBlobGranuleRanges
   , transactionGetVersionstamp
   , transactionWatch
   , transactionOnError
@@ -91,6 +103,12 @@ module FoundationDB.Internal.Bindings (
   , MappedKeyValue(..)
   , getMappedRangeResult
   , transactionGetMappedRange
+  -- * Tenant
+  , Tenant (..)
+  , databaseOpenTenant
+  , tenantCreateTransaction
+  , tenantDestroy
+  , tenantDestroyPtr
 #endif
 ) where
 
@@ -101,6 +119,7 @@ import FoundationDB.Options.TransactionOption (TransactionOption(..))
 
 import qualified Data.ByteString.Char8 as B
 import Data.Int (Int64)
+import Data.Word (Word64)
 
 import Foreign.C.String
 import Foreign.C.Types
@@ -194,6 +213,23 @@ peekBool x = fmap (/= 0) $ peek x
   -> `CFDBError' CFDBError#}
 #endif
 
+{#fun unsafe future_get_bool as ^
+  {inFuture `Future Bool', alloca- `Bool' peekBool*}
+  -> `CFDBError' CFDBError#}
+
+{#fun unsafe future_get_uint64 as ^
+  {inFuture `Future Word64', alloca- `Word64' peekIntegral*}
+  -> `CFDBError' CFDBError#}
+
+{#fun unsafe future_get_double as futureGetDouble_
+  {inFuture `Future Double', alloca- `CDouble' peek*}
+  -> `CFDBError' CFDBError#}
+
+futureGetDouble :: Future Double -> IO (CFDBError, Double)
+futureGetDouble f = do
+  (err, cd) <- futureGetDouble_ f
+  return (err, realToFrac cd)
+
 {#fun unsafe future_get_key as futureGetKey_
   {inFuture `Future a', alloca- `Ptr CUChar' peek*, alloca- `Int' peekIntegral*}
   -> `CFDBError' CFDBError#}
@@ -276,6 +312,85 @@ packKeyValue FDBKeyValue{..} = do
   v <- B.packCStringLen (castPtr value, value_length)
   return (k,v)
 
+data FDBKey = FDBKey
+  { fdbKey :: Ptr ()
+  , fdbKeyLen :: Int
+  } deriving (Show, Eq)
+
+instance Storable FDBKey where
+  sizeOf _ = 12
+  alignment _ = 4
+  peek p = do
+    k <- peekByteOff p 0 :: IO (Ptr ())
+    kl <- fromIntegral <$> (peekByteOff p 8 :: IO CInt)
+    return (FDBKey k kl)
+  poke p (FDBKey k kl) = do
+    pokeByteOff p 0 k
+    pokeByteOff p 8 (fromIntegral kl :: CInt)
+
+packFDBKey :: FDBKey -> IO B.ByteString
+packFDBKey (FDBKey p l) = B.packCStringLen (castPtr p, l)
+
+{#fun unsafe future_get_key_array as futureGetKeyArray_
+  {inFuture `Future a'
+  , alloca- `Ptr ()' peek*
+  , alloca- `Int' peekIntegral*}
+  -> `CFDBError' CFDBError#}
+
+futureGetKeyArray :: Future [B.ByteString]
+                  -> IO (Either CFDBError [B.ByteString])
+futureGetKeyArray f = do
+  (err, arr, n) <- futureGetKeyArray_ f
+  if isError err
+    then return $ Left err
+    else do keys <- peekArray n (castPtr arr :: Ptr FDBKey)
+                    >>= mapM packFDBKey
+            return $ Right keys
+
+data FDBKeyRange = FDBKeyRange
+  { fdbKeyRangeBegin :: Ptr ()
+  , fdbKeyRangeBeginLen :: Int
+  , fdbKeyRangeEnd :: Ptr ()
+  , fdbKeyRangeEndLen :: Int
+  } deriving (Show, Eq)
+
+instance Storable FDBKeyRange where
+  sizeOf _ = 24
+  alignment _ = 4
+  peek p = do
+    bk <- peekByteOff p 0 :: IO (Ptr ())
+    bkl <- fromIntegral <$> (peekByteOff p 8 :: IO CInt)
+    ek <- peekByteOff p 12 :: IO (Ptr ())
+    ekl <- fromIntegral <$> (peekByteOff p 20 :: IO CInt)
+    return (FDBKeyRange bk bkl ek ekl)
+  poke p (FDBKeyRange bk bkl ek ekl) = do
+    pokeByteOff p 0 bk
+    pokeByteOff p 8 (fromIntegral bkl :: CInt)
+    pokeByteOff p 12 ek
+    pokeByteOff p 20 (fromIntegral ekl :: CInt)
+
+packFDBKeyRange :: FDBKeyRange -> IO (B.ByteString, B.ByteString)
+packFDBKeyRange (FDBKeyRange bk bkl ek ekl) = do
+  begin <- B.packCStringLen (castPtr bk, bkl)
+  end <- B.packCStringLen (castPtr ek, ekl)
+  return (begin, end)
+
+{#fun unsafe future_get_keyrange_array as futureGetKeyRangeArray_
+  {inFuture `Future a'
+  , alloca- `Ptr ()' peek*
+  , alloca- `Int' peekIntegral*}
+  -> `CFDBError' CFDBError#}
+
+futureGetKeyRangeArray :: Future [(B.ByteString, B.ByteString)]
+                       -> IO (Either CFDBError [(B.ByteString, B.ByteString)])
+futureGetKeyRangeArray f = do
+  (err, arr, n) <- futureGetKeyRangeArray_ f
+  if isError err
+    then return $ Left err
+    else do ranges <- peekArray n (castPtr arr :: Ptr FDBKeyRange)
+                      >>= mapM packFDBKeyRange
+            return $ Right ranges
+
 peekCastFDBKeyValue :: Ptr (Ptr FDBKeyValue) -> IO (Ptr FDBKeyValue)
 peekCastFDBKeyValue p = do
   p' <- peek p
@@ -315,6 +430,11 @@ futureGetKeyValueArray f = do
     else do kvs <- peekArray n arr >>= mapM packKeyValue
             return $ Right $ (kvs, more)
 
+
+{#pointer *FDBTransaction as Transaction newtype #}
+
+deriving instance Show Transaction
+deriving instance Storable Transaction
 
 #if FDB_API_VERSION >= 710
 
@@ -509,6 +629,33 @@ transactionGetMappedRange
       iteratorI
       isSnapshotRead
       isReverse
+
+{#pointer *FDBTenant as Tenant newtype #}
+
+deriving instance Show Tenant
+deriving instance Storable Tenant
+
+foreign import capi "fdbc_wrapper.h &fdb_tenant_destroy"
+  tenantDestroyPtr :: FunPtr (Ptr a -> IO ())
+
+databaseOpenTenant :: DatabasePtr -> B.ByteString -> IO (CFDBError, Tenant)
+databaseOpenTenant db name =
+  B.useAsCStringLen name $ \(nameStr, nameLen) ->
+    alloca $ \outTenant -> do
+      err <- databaseOpenTenant_ db (castPtr nameStr) nameLen outTenant
+      tenant <- peek outTenant
+      return (err, tenant)
+
+{#fun unsafe database_open_tenant as databaseOpenTenant_
+  {`DatabasePtr', id `Ptr CUChar', `Int', id `Ptr Tenant'}
+  -> `CFDBError' CFDBError #}
+
+{#fun unsafe tenant_create_transaction as tenantCreateTransaction
+  {`Tenant', alloca- `Transaction' peek*} -> `CFDBError' CFDBError #}
+
+{#fun unsafe tenant_destroy as tenantDestroy
+  {`Tenant'} -> `()' #}
+
 #endif
 
 
@@ -534,11 +681,6 @@ databaseSetOption db (DatabaseOptionBytes enum bs) =
     databaseSetOption_ db enum (castPtr arr) len
 databaseSetOption db (DatabaseOptionFlag enum) =
   databaseSetOption_ db enum nullPtr 0
-
-{#pointer *FDBTransaction as Transaction newtype #}
-
-deriving instance Show Transaction
-deriving instance Storable Transaction
 
 {#fun unsafe database_create_transaction as ^
   {`DatabasePtr', alloca- `Transaction' peek*} -> `CFDBError' CFDBError#}
@@ -772,6 +914,42 @@ transactionAtomicOp _ _ _ = error "impossible case in transactionAtomicOp"
 {#fun unsafe transaction_get_approximate_size as ^
   {`Transaction'} -> `Future Int64' outFuture #}
 #endif
+
+{#fun unsafe transaction_get_tag_throttled_duration as ^
+  {`Transaction'} -> `Future Double' outFuture #}
+
+{#fun unsafe transaction_get_total_cost as ^
+  {`Transaction'} -> `Future Double' outFuture #}
+
+{#fun unsafe transaction_get_estimated_range_size_bytes as transactionGetEstimatedRangeSizeBytes_
+  {`Transaction', id `Ptr CUChar', `Int', id `Ptr CUChar', `Int'}
+  -> `Future a' outFuture #}
+
+transactionGetEstimatedRangeSizeBytes :: Transaction -> B.ByteString -> B.ByteString -> IO (Future Int64)
+transactionGetEstimatedRangeSizeBytes t begin end =
+  B.useAsCStringLen begin $ \(bstr, blen) ->
+  B.useAsCStringLen end $ \(estr, elen) ->
+  transactionGetEstimatedRangeSizeBytes_ t (castPtr bstr) blen (castPtr estr) elen
+
+{#fun unsafe transaction_get_range_split_points as transactionGetRangeSplitPoints_
+  {`Transaction', id `Ptr CUChar', `Int', id `Ptr CUChar', `Int', `Int64'}
+  -> `Future a' outFuture #}
+
+transactionGetRangeSplitPoints :: Transaction -> B.ByteString -> B.ByteString -> Int64 -> IO (Future [B.ByteString])
+transactionGetRangeSplitPoints t begin end chunkSize =
+  B.useAsCStringLen begin $ \(bstr, blen) ->
+  B.useAsCStringLen end $ \(estr, elen) ->
+  transactionGetRangeSplitPoints_ t (castPtr bstr) blen (castPtr estr) elen chunkSize
+
+{#fun unsafe transaction_get_blob_granule_ranges as transactionGetBlobGranuleRanges_
+  {`Transaction', id `Ptr CUChar', `Int', id `Ptr CUChar', `Int', `Int'}
+  -> `Future a' outFuture #}
+
+transactionGetBlobGranuleRanges :: Transaction -> B.ByteString -> B.ByteString -> Int -> IO (Future [(B.ByteString, B.ByteString)])
+transactionGetBlobGranuleRanges t begin end rangeLimit =
+  B.useAsCStringLen begin $ \(bstr, blen) ->
+  B.useAsCStringLen end $ \(estr, elen) ->
+  transactionGetBlobGranuleRanges_ t (castPtr bstr) blen (castPtr estr) elen rangeLimit
 
 {#fun unsafe transaction_get_versionstamp as ^
   {`Transaction'} -> `Future B.ByteString' outFuture #}
